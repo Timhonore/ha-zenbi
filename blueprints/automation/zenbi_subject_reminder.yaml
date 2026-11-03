@@ -1,8 +1,9 @@
 blueprint:
   name: Zenbi - fagpåmindelse til flere børn og telefoner
   description: >-
-    Tjekker morgendagens skoleskema og sender én påmindelse pr. barn til alle
-    valgte telefoner, hvis faget findes. Vælg børnenes Zenbi-Kalender, ikke
+    Sender fagpåmindelser dagen før og samme morgen. Du kan ændre tiderne
+    og slå hver påmindelse til eller fra. Flere børn og telefoner understøttes,
+    og beskederne kan læses op på valgte højttalere. Kun fornavnet bruges. Vælg børnenes Zenbi-Kalender, ikke
     Lektiefrister eller kontoens egen kalender. Barnets navn hentes automatisk.
     Kræver Zenbi-integration 1.2.7 eller nyere. Tidligere enkeltvalg virker stadig.
   domain: automation
@@ -36,11 +37,56 @@ blueprint:
       description: Søger i timens titel; fx idræt, musik eller svømning.
       selector:
         text:
+    evening_enabled:
+      name: Påmindelse dagen før
+      default: true
+      selector:
+        boolean:
     reminder_time:
-      name: Påmindelsestid dagen før
+      name: Klokkeslæt dagen før
       default: "18:00:00"
       selector:
         time:
+    morning_enabled:
+      name: Påmindelse samme morgen
+      default: true
+      selector:
+        boolean:
+    morning_time:
+      name: Klokkeslæt samme morgen
+      default: "07:00:00"
+      selector:
+        time:
+    speech:
+      name: Oplæsning på højttalere (valgfrit)
+      collapsed: true
+      input:
+        tts_engine:
+          name: TTS-tjeneste
+          description: Vælg din TTS-tjeneste med den ønskede stemme og sprog.
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        tts_speakers:
+          name: Højttalere
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+        tts_evening:
+          name: Læs også påmindelsen op dagen før
+          default: false
+          selector:
+            boolean:
+        tts_morning:
+          name: Læs påmindelsen op samme morgen
+          default: true
+          selector:
+            boolean:
     packing_message:
       name: Huskebesked
       default: Husk idrætstøj, sko og håndklæde.
@@ -82,6 +128,21 @@ variables:
   old_child_name: !input child_name
   subject_name: !input subject
   packing_text: !input packing_message
+  evening_enabled: !input evening_enabled
+  morning_enabled: !input morning_enabled
+  tts_engine: !input tts_engine
+  selected_speakers: !input tts_speakers
+  tts_evening: !input tts_evening
+  tts_morning: !input tts_morning
+  speakers: >-
+    {{- ([selected_speakers] if selected_speakers is string else selected_speakers)
+        | reject('equalto', '') | unique | list -}}
+  is_morning: >-
+    {{- trigger.id == 'morning' if trigger is defined and trigger.id is defined
+        else (morning_enabled and not evening_enabled) -}}
+  day_offset: "{{ 0 if is_morning else 1 }}"
+  day_word: "{{ 'i dag' if is_morning else 'i morgen' }}"
+  speech_enabled: "{{ tts_morning if is_morning else tts_evening }}"
   school_calendars: >-
     {%- set chosen = new_calendars if new_calendars else old_calendar -%}
     {{- ([chosen] if chosen is string else chosen) | reject('equalto', '') | unique | list -}}
@@ -91,15 +152,32 @@ variables:
 
 triggers:
   - trigger: time
+    id: evening
     at: !input reminder_time
+  - trigger: time
+    id: morning
+    at: !input morning_time
 
 actions:
   - if:
       - condition: template
-        value_template: "{{ school_calendars | count == 0 or phone_devices | count == 0 }}"
+        value_template: "{{ not (morning_enabled if is_morning else evening_enabled) }}"
     then:
-      - stop: Vælg mindst én børnekalender og én telefon i automationen.
+      - stop: Denne påmindelse er slået fra.
+  - if:
+      - condition: template
+        value_template: "{{ (tts_engine and speakers | count == 0) or (not tts_engine and speakers | count > 0) }}"
+    then:
+      - stop: Vælg både TTS-tjeneste og højttaler, eller lad begge felter være tomme.
         error: true
+  - if:
+      - condition: template
+        value_template: "{{ school_calendars | count == 0 or (phone_devices | count == 0 and not (tts_engine and speakers | count > 0)) }}"
+    then:
+      - stop: Vælg mindst én børnekalender samt en telefon eller TTS med højttaler.
+        error: true
+  - variables:
+      spoken_messages: []
   - repeat:
       for_each: "{{ school_calendars }}"
       sequence:
@@ -111,8 +189,8 @@ actions:
           target:
             entity_id: "{{ school_calendar }}"
           data:
-            start_date_time: "{{ (today_at('00:00') + timedelta(days=1)).isoformat() }}"
-            end_date_time: "{{ (today_at('00:00') + timedelta(days=2)).isoformat() }}"
+            start_date_time: "{{ (today_at('00:00') + timedelta(days=day_offset | int)).isoformat() }}"
+            end_date_time: "{{ (today_at('00:00') + timedelta(days=(day_offset | int) + 1)).isoformat() }}"
           response_variable: school_day
         - variables:
             matching_events: >-
@@ -127,7 +205,7 @@ actions:
                 {%- endif -%}
               {%- endfor -%}
               {{- ns.events | sort(attribute='start') | list -}}
-            child: >-
+            child_full_name: >-
               {%- set label = state_attr(school_calendar, 'friendly_name') or school_calendar -%}
               {%- set dev = device_id(school_calendar) -%}
               {%- set prefix = (device_attr(dev, 'name_by_user') or device_attr(dev, 'name')) if dev else '' -%}
@@ -139,23 +217,47 @@ actions:
                 {%- endif -%}
                 {{- label | regex_replace('(?i)\\s+Kalender$', '') -}}
               {%- endif -%}
+            child: "{{ child_full_name.split() | first | default('Barnet', true) }}"
         # A non-match skips only this child, not the remaining calendars.
         - if:
             - condition: template
               value_template: "{{ matching_events | count > 0 }}"
           then:
             - variables:
-                reminder_title: "{{ child }} har {{ subject_name }} i morgen"
+                reminder_title: "{{ child }} har {{ subject_name }} {{ day_word }}"
                 reminder_message: >-
                   {% set first = matching_events[0].start | string %}
-                  {{ child }} har {{ subject_name }} i morgen{% if 'T' in first or ' ' in first %}
+                  {{ child }} har {{ subject_name }} {{ day_word }}{% if 'T' in first or ' ' in first %}
                   kl. {{ (as_datetime(first) | as_local).strftime('%H:%M') }}{% endif %}.
                   {{ packing_text }}
-            - action: zenbi.send_reminder
+            - variables:
+                spoken_messages: "{{ spoken_messages + [reminder_message] }}"
+            - if:
+                - condition: template
+                  value_template: "{{ phone_devices | count > 0 }}"
+              then:
+                - action: zenbi.send_reminder
+                  continue_on_error: true
+                  data:
+                    device_ids: "{{ phone_devices }}"
+                    title: "{{ reminder_title }}"
+                    message: "{{ reminder_message }}"
+  # Speak all matching children together so their announcements do not interrupt each other.
+  - if:
+      - condition: template
+        value_template: "{{ speech_enabled and tts_engine and speakers | count > 0 and spoken_messages | count > 0 }}"
+    then:
+      - repeat:
+          for_each: "{{ speakers }}"
+          sequence:
+            - action: tts.speak
               continue_on_error: true
+              target:
+                entity_id: "{{ tts_engine }}"
               data:
-                device_ids: "{{ phone_devices }}"
-                title: "{{ reminder_title }}"
-                message: "{{ reminder_message }}"
+                media_player_entity_id: "{{ repeat.item }}"
+                message: "{{ spoken_messages | join(' ') }}"
+                cache: true
 
-mode: single
+mode: queued
+max: 10

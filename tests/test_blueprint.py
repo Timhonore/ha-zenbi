@@ -30,10 +30,10 @@ def defaults(fields):
 
 
 class Run:
-    def __init__(self, inputs, events, unavailable=(), now=None):
+    def __init__(self, inputs, events, unavailable=(), now=None, trigger=None):
         self.inputs = {**defaults(BLUEPRINT['blueprint']['input']), **inputs}
         self.events, self.unavailable = events, unavailable
-        self.calls, self.queries = [], []
+        self.calls, self.queries, self.speech = [], [], []
         self.now = now or datetime(2026, 10, 19, 18, tzinfo=ZONE)
         self.env = NativeEnvironment()
         self.env.filters['regex_replace'] = lambda value, pattern, repl: re.sub(pattern, repl, value)
@@ -42,11 +42,11 @@ class Run:
             timedelta=timedelta,
             today_at=lambda value: self.now.replace(hour=0,minute=0,second=0,microsecond=0),
             as_datetime=datetime.fromisoformat,
-            state_attr=lambda entity, field: {A:'Zenbi Testskole Freja Kalender', B:'Zenbi Testskole Oscar Kalender'}.get(entity),
+            state_attr=lambda entity, field: {A:'Zenbi Testskole Freja Hansen Kalender', B:'Zenbi Testskole Oscar Jensen Kalender'}.get(entity),
             device_id=lambda entity: 'school',
             device_attr=lambda dev, field: 'Zenbi Testskole' if field == 'name' else None,
         )
-        self.vars = {}
+        self.vars = {} if trigger is None else {'trigger':{'id':trigger}}
 
     def render(self, value):
         if isinstance(value, tuple) and value[0] == 'input':
@@ -85,6 +85,8 @@ class Run:
                     self.vars[action['response_variable']] = {entity:{'events':self.events.get(entity,[])}}
             elif action['action'] == 'zenbi.send_reminder':
                 self.calls.append(self.render(action['data']))
+            elif action['action'] == 'tts.speak':
+                self.speech.append({'target':self.render(action['target']), 'data':self.render(action['data'])})
             else:
                 raise AssertionError('Unknown blueprint action')
 
@@ -152,3 +154,68 @@ class BlueprintTest(unittest.TestCase):
         start = datetime.fromisoformat(dates['start_date_time'])
         end = datetime.fromisoformat(dates['end_date_time'])
         self.assertEqual((end-start).total_seconds(), 25*3600)
+
+    def test_morning_uses_today_and_first_names(self):
+        run = Run({'child_calendars':[A,B], 'notification_devices':['phone-a']},
+                  {A:[lesson()], B:[lesson()]}, trigger='morning',
+                  now=datetime(2026,10,20,7,tzinfo=ZONE)).execute()
+        self.assertEqual(run.calls[0]['title'], 'Freja har idræt i dag')
+        self.assertEqual(run.calls[1]['title'], 'Oscar har idræt i dag')
+        self.assertNotIn('Hansen', run.calls[0]['message'])
+        self.assertTrue(run.queries[0][1]['start_date_time'].startswith('2026-10-20T00:00'))
+        self.assertTrue(run.queries[0][1]['end_date_time'].startswith('2026-10-21T00:00'))
+
+    def test_evening_and_morning_triggers_have_independent_times(self):
+        self.assertEqual([t['id'] for t in BLUEPRINT['triggers']], ['evening','morning'])
+        self.assertEqual(BLUEPRINT['triggers'][0]['at'], ('input','reminder_time'))
+        self.assertEqual(BLUEPRINT['triggers'][1]['at'], ('input','morning_time'))
+        self.assertEqual(defaults(BLUEPRINT['blueprint']['input'])['reminder_time'], '18:00:00')
+        self.assertEqual(defaults(BLUEPRINT['blueprint']['input'])['morning_time'], '07:00:00')
+        run = Run({'child_calendar':A,'notification_device':'phone-a','child_name':'Freja Hansen'}, {A:[lesson()]}).execute()
+        self.assertEqual(run.calls[0]['title'], 'Freja har idræt i morgen')
+
+    def test_disabled_period_does_not_read_or_notify(self):
+        run = Run({'child_calendars':[A], 'notification_devices':['phone-a'], 'morning_enabled':False},
+                  {A:[lesson()]}, trigger='morning')
+        with self.assertRaisesRegex(ValueError, 'slået fra'):
+            run.execute()
+        self.assertEqual(run.calls, [])
+        self.assertEqual(run.queries, [])
+
+    def test_tts_only_speaks_all_children_together_per_speaker(self):
+        run = Run({'child_calendars':[A,B], 'tts_engine':'tts.synthetic',
+                   'tts_speakers':['media_player.one','media_player.two','media_player.one']},
+                  {A:[lesson(),lesson(time='08:45:00')], B:[lesson()]}, trigger='morning').execute()
+        self.assertEqual(run.calls, [])
+        self.assertEqual(len(run.speech), 2)
+        message = run.speech[0]['data']['message']
+        self.assertEqual(message.count('Freja har'), 1)
+        self.assertEqual(message.count('Oscar har'), 1)
+        self.assertIn('i dag', message)
+        self.assertEqual(run.speech[0]['target'], {'entity_id':'tts.synthetic'})
+        self.assertEqual(run.speech[1]['data']['media_player_entity_id'], 'media_player.two')
+
+    def test_tts_and_phones_and_separate_evening_toggle(self):
+        inputs = {'child_calendars':[A], 'notification_devices':['phone-a'],
+                  'tts_engine':'tts.synthetic', 'tts_speakers':['media_player.one']}
+        evening = Run(inputs, {A:[lesson()]}, trigger='evening').execute()
+        self.assertEqual(len(evening.calls), 1)
+        self.assertEqual(evening.speech, [])
+        spoken_evening = Run({**inputs,'tts_evening':True}, {A:[lesson()]}, trigger='evening').execute()
+        self.assertEqual(len(spoken_evening.speech), 1)
+        self.assertIn('i morgen', spoken_evening.speech[0]['data']['message'])
+        morning = Run(inputs, {A:[lesson()]}, trigger='morning').execute()
+        self.assertEqual(len(morning.calls), 1)
+        self.assertEqual(len(morning.speech), 1)
+        no_match = Run(inputs, {}, trigger='morning').execute()
+        self.assertEqual(no_match.speech, [])
+
+    def test_incomplete_tts_selection_has_explanation(self):
+        for extra in ({'tts_engine':'tts.synthetic'}, {'tts_speakers':['media_player.one']}):
+            with self.assertRaisesRegex(ValueError, 'både TTS'):
+                Run({'child_calendars':[A], 'notification_devices':['phone-a'], **extra}, {}).execute()
+
+    def test_manual_run_uses_morning_if_evening_is_disabled(self):
+        run = Run({'child_calendars':[A], 'notification_devices':['phone-a'], 'evening_enabled':False},
+                  {A:[lesson()]}).execute()
+        self.assertEqual(run.calls[0]['title'], 'Freja har idræt i dag')

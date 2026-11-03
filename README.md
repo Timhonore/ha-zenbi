@@ -4,8 +4,8 @@
 
 [![Validate](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml/badge.svg)](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml)
 
-**Udgivelse v.1.2.7 — uofficiel integration.**
-HA, diagnostik og card bruger det interne versionsnummer `1.2.7`.
+**Udgivelse v.1.2.8 — uofficiel integration.**
+HA, diagnostik og card bruger det interne versionsnummer `1.2.8`.
 
 Henter lektier, opgaver, ugeplaner, kalender, beskeder og opslag fra den konto,
 du selv har adgang til på `app.zenbi.dk`. Installeres gennem HACS som et custom
@@ -21,6 +21,18 @@ repository: **https://github.com/Timhonore/ha-zenbi**.
 
 Zenbis officielle appikon er inkluderet. Lokale brandikoner vises i Home
 Assistant fra version 2026.3; tidligere versioner kan vise standardikon.
+
+## Nyt i 1.2.8
+
+- Fagpåmindelser kan sendes både dagen før (standard kl. **18.00**) og samme
+  morgen (standard kl. **07.00**). Begge er slået til; tid og til/fra vælges separat.
+- Valgfri TTS på én eller flere højttalere. Vælg TTS-tjeneste og højttaler under
+  **Oplæsning på højttalere**. Oplæsning er som standard valgt om morgenen,
+  og kan også vælges dagen før. Ingen oplæsning før højttaler/TTS er valgt.
+- Beskeder og oplæsning bruger barnets **fornavn**, samt **i morgen** om aftenen
+  og **i dag** om morgenen. Flere børn samles i én oplæsning pr. højttaler.
+- Genimporter blueprinten og gem automationen. Denne ændring kræver ingen ny
+  integrationskode, hvis Zenbi 1.2.7 allerede er installeret.
 
 ## Nyt i 1.2.7
 
@@ -292,7 +304,9 @@ Screenshots viser demodata. Kortet skal stadig prøves med din faktiske HA-insta
 
 Blueprinten [Zenbi - fagpåmindelse](blueprints/automation/zenbi_subject_reminder.yaml)
 overvåger flere børn og sender til flere telefoner fra én automation.
-Standard: **kl. 18 dagen før**, fag **idræt**.
+Standard: **kl. 18 dagen før og kl. 07 samme morgen**, fag **idræt**.
+Begge påmindelser er slået til og kan ændres eller fravælges hver for sig.
+Aftenbeskeden siger **i morgen**; morgenbeskeden siger **i dag**.
 
 1. Opdater Zenbi-integrationen til **1.2.7** eller nyere i HACS, og genstart HA.
 2. [Importer eller genimporter blueprinten](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FTimhonore%2Fha-zenbi%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzenbi_subject_reminder.yaml).
@@ -300,11 +314,19 @@ Standard: **kl. 18 dagen før**, fag **idræt**.
 3. Vælg **Børnenes Zenbi-kalendere**. Vælg barnets **Kalender**, ikke
    **Lektiefrister** eller kontoens egen kalender.
 4. Vælg én eller flere telefoner under **Telefoner der skal modtage påmindelserne**.
-5. Vælg fag, tidspunkt og huskebesked, og gem automationen.
+5. Vælg fag, aften-/morgenpåmindelse, tidspunkter og huskebesked.
+6. Valgfrit: Åbn **Oplæsning på højttalere**, vælg en TTS-tjeneste og én eller
+   flere højttalere, og vælg morgen/aften. Gem automationen.
 
-Alle valgte telefoner får én besked for hvert barn med det valgte fag i morgen.
+Højttalere bruger HA's `tts.speak` og en allerede opsat TTS-tjeneste med ønsket
+sprog/stemme. Oplæsning kan bruges sammen med telefonbeskeder eller alene.
+Der kræves både TTS-tjeneste og højttaler for oplæsning. Flere børns påmindelser
+samles til én oplæsning pr. højttaler, så de ikke afbryder hinanden.
+
+Alle valgte telefoner får én besked pr. barn ved hvert valgt påmindelsestidspunkt,
+hvis barnet har faget på den pågældende skoledag.
 Flere timer samme dag giver én påmindelse med første starttid. Barnets navn
-hentes fra kalenderens navn. Kalender- og telefonvalg gemmes kun i din HA.
+hentes fra kalenderens navn, og kun fornavnet bruges. Kalender- og telefonvalg gemmes kun i din HA.
 Et barn uden faget stopper ikke de andre børns påmindelser. Kalenderfejl vises
 på det pågældende trin i sporingen; øvrige kalendere kontrolleres fortsat.
 En fejl ved en telefon forhindrer ikke forsøg på de øvrige telefoner.
@@ -316,9 +338,12 @@ Du kan samle familien i én automation; behold ikke samtidig andre aktive
 påmindelser for de samme børn/fag/modtagere, hvis du vil undgå dobbeltbeskeder.
 
 Eksempel: **Barnet har idræt i morgen kl. 08:00. Husk idrætstøj, sko og håndklæde.**
-Der sendes kun en påmindelse, hvis faget faktisk findes i morgendagens kalender.
+Der sendes kun en påmindelse, hvis faget faktisk findes: morgendagens kalender
+ved aftenpåmindelsen, dagens kalender ved morgenpåmindelsen.
 Notifikationen kan testes ved midlertidigt at vælge et fag fra i morgen og
-køre automationens handlinger. Der sendes ikke automatisk noget ved import.
+køre automationens handlinger. Manuel kørsel bruger aftenpåmindelsen; hvis
+kun morgenpåmindelsen er slået til, bruger den dagens kalender. Import sender
+ikke noget; de valgte tidspunkter gælder, når automationen er gemt og aktiveret.
 
 Blueprinten bruger handlingen `zenbi.send_reminder` til at slå de valgte
 Companion App-enheder op i HA's eksisterende registrering. Telefonnavne og
@@ -331,7 +356,7 @@ Den tidligere blueprint med ét barn og én telefon kan stadig bruges uændret.
 - API-ruter, HTTP-metoder, loginfelter, tokenfornyelse, samlinger, tilknytning
   via grupper og kalendergentagelser er kortlagt fra offentlig JavaScript
   leveret af webappen den 11. oktober 2026.
-- 62 automatiske tests med kunstige data er bestået: tokenfornyelse, HTTP-fejl,
+- 69 automatiske tests med kunstige data er bestået: tokenfornyelse, HTTP-fejl,
   gruppefiltrering, tekstkonvertering, gentagelser, flytninger, sommertid og
   delvise kildefejl.
 - Python-filer er syntakskontrolleret.
