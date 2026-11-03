@@ -4,8 +4,8 @@
 
 [![Validate](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml/badge.svg)](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml)
 
-**Udgivelse v.1.2.8 — uofficiel integration.**
-HA, diagnostik og card bruger det interne versionsnummer `1.2.8`.
+**Udgivelse v.1.2.9 — uofficiel integration.**
+HA, diagnostik og card bruger det interne versionsnummer `1.2.9`.
 
 Henter lektier, opgaver, ugeplaner, kalender, beskeder og opslag fra den konto,
 du selv har adgang til på `app.zenbi.dk`. Installeres gennem HACS som et custom
@@ -21,6 +21,17 @@ repository: **https://github.com/Timhonore/ha-zenbi**.
 
 Zenbis officielle appikon er inkluderet. Lokale brandikoner vises i Home
 Assistant fra version 2026.3; tidligere versioner kan vise standardikon.
+
+## Nyt i 1.2.9
+
+- Retter børnenavne som blev erstattet af **Relation …**. Zenbis aktuelle
+  login-token grupperer flere børn under én relationstype; alle børn læses nu.
+  Barnets eksisterende ID og tilhørende entiteter bevares.
+- Understøtter login med de to beskyttede auth-cookies, også når den valgfrie
+  browsermarkør ikke bliver sendt af Zenbi.
+- Sessionens aktuelle `maxAge` læses i sekunder. Allerede gemte sessioner fra
+  tidligere versioner beholder deres udløbstid.
+- Opdater integrationen i HACS og genstart HA for at hente navnene igen.
 
 ## Nyt i 1.2.8
 
@@ -356,7 +367,7 @@ Den tidligere blueprint med ét barn og én telefon kan stadig bruges uændret.
 - API-ruter, HTTP-metoder, loginfelter, tokenfornyelse, samlinger, tilknytning
   via grupper og kalendergentagelser er kortlagt fra offentlig JavaScript
   leveret af webappen den 11. oktober 2026.
-- 69 automatiske tests med kunstige data er bestået: tokenfornyelse, HTTP-fejl,
+- 73 automatiske tests med kunstige data er bestået: tokenfornyelse, HTTP-fejl,
   gruppefiltrering, tekstkonvertering, gentagelser, flytninger, sommertid og
   delvise kildefejl.
 - Python-filer er syntakskontrolleret.

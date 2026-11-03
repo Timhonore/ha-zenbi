@@ -111,6 +111,29 @@ class ModelsTest(unittest.TestCase):
         self.assertNotIn("sensitive", str(children))
         self.assertEqual(groups[CHILD], {GROUP})
 
+    def test_grouped_relations_keep_all_children_and_legacy_types_out(self):
+        data = {"groupModelTimeFrames": [], "userModelTimeFrames": [{"userModels": [
+            {"id": CHILD,"userMetadata":[{"userId":CHILD,"personFieldId":const.NAME_FIELDS["full"],"value":"Freja Hansen"}]},
+            {"id": OTHER,"userMetadata":[{"userId":OTHER,"personFieldId":const.NAME_FIELDS["full"],"value":"Oscar Jensen"}]}]}]}
+        # Same type, two children: old pair slicing silently dropped the second.
+        children, _ = models.profile(data, {"rel": f"{GROUP} {CHILD} {OTHER}"})
+        self.assertEqual(list(children), [CHILD, OTHER])
+        self.assertEqual(children[OTHER]["name"], "Oscar Jensen")
+        # Old repeated pairs and multiple current groups remain supported.
+        for rel in (f"{GROUP} {CHILD} {GROUP} {OTHER}",
+                    f"{GROUP} {CHILD}  {GROUP} {OTHER}",
+                    f"{GROUP},{CHILD},{GROUP},{OTHER}"):
+            children, _ = models.profile(data, {"rel": rel})
+            self.assertEqual(set(children), {CHILD, OTHER})
+            self.assertNotIn(GROUP, children)
+
+    def test_grouped_relation_without_name_still_keeps_known_user_id(self):
+        data = {"groupModelTimeFrames": [], "userModelTimeFrames": [{"userModels":[
+            {"id":CHILD,"userMetadata":[]}, {"id":OTHER,"userMetadata":[]}]}]}
+        children, _ = models.profile(data, {"rel":f"{GROUP} {CHILD} {OTHER}"})
+        self.assertEqual(set(children), {CHILD, OTHER})
+        self.assertTrue(children[OTHER]["name"].startswith("Relation "))
+
     def test_profile_picture_metadata(self):
         data = {"groupModelTimeFrames": [], "userModelTimeFrames": [{"userModels": [{"userMetadata": [
             {"userId": CHILD, "personFieldId": const.NAME_FIELDS["picture"], "value": "child photo.png"},
@@ -195,7 +218,7 @@ def cookie_headers(value):
 
 class ApiTest(unittest.IsolatedAsyncioTestCase):
     async def test_current_cookie_login_without_refresh_token(self):
-        session = Session([(200, {"token": token(), "maxAge": 86400000}, cookie_headers("synthetic")), (200, [])])
+        session = Session([(200, {"token": token(), "maxAge": 86400}, cookie_headers("synthetic")), (200, [])])
         client = api.ZenbiClient(session)
         await client.login("synthetic@example.invalid", "dummy")
         self.assertIsNone(client.tokens["refreshToken"])
@@ -205,10 +228,10 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session.calls[-1][2]["cookies"], session_cookies("synthetic"))
 
     async def test_current_cookie_refresh_restart_and_account_isolation(self):
-        initial = {"token": token(exp=1), "refreshToken": None, "maxAge": 86400000,
+        initial = {"token": token(exp=1), "refreshToken": None, "maxAge": 86400,
                    "expires_at": 1, "cookies": session_cookies("old")}
         saved = []
-        session = Session([(200, {"token": token(marker="current"), "maxAge": 86400000}, cookie_headers("new"))])
+        session = Session([(200, {"token": token(marker="current"), "maxAge": 86400}, cookie_headers("new"))])
         client = api.ZenbiClient(session, tokens=initial, on_tokens=saved.append)
         await asyncio.gather(*(client.ensure_token() for _ in range(5)))
         self.assertEqual(len(session.calls), 1)
@@ -224,14 +247,14 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(initial["cookies"], session_cookies("old"))
 
     async def test_current_cookie_short_maxage_not_jwt_expiry(self):
-        session = Session([(200, {"token": token(exp=1), "maxAge": 60000}, cookie_headers("synthetic")), (200, [])])
+        session = Session([(200, {"token": token(exp=1), "maxAge": 60}, cookie_headers("synthetic")), (200, [])])
         client = api.ZenbiClient(session)
         await client.login("synthetic@example.invalid", "dummy")
         await client.get("/api/test")
         self.assertEqual(len(session.calls), 2)
 
     async def test_cookie_rejected_session_is_not_retried_or_logged(self):
-        stored = {"token": token(), "maxAge": 86400000, "expires_at": 1, "cookies": session_cookies("private")}
+        stored = {"token": token(), "maxAge": 86400, "expires_at": 1, "cookies": session_cookies("private")}
         deleted = [h.split('=', 1)[0] + '=; Max-Age=0; ' + h.split('; ', 1)[1] for h in cookie_headers("private")]
         session = Session([(401, {}, deleted)])
         saved = []
@@ -246,9 +269,9 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(session.calls), 1)
 
     async def test_cookie_401_refresh_and_retry(self):
-        stored = {"token": token(), "maxAge": 86400000,
+        stored = {"token": token(), "maxAge": 86400,
                   "expires_at": datetime.now(timezone.utc).timestamp() + 86400, "cookies": session_cookies("old")}
-        session = Session([(401, {}), (200, {"token": token(marker="new"), "maxAge": 86400000},
+        session = Session([(401, {}), (200, {"token": token(marker="new"), "maxAge": 86400},
                            cookie_headers("rotated")), (200, [])])
         client = api.ZenbiClient(session, tokens=stored)
         self.assertEqual(await client.get("/api/test"), [])
@@ -270,12 +293,38 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
             await client._request("/api/test")
         self.assertEqual(client.cookies, session_cookies("new"))
 
+    async def test_http_only_pair_without_marker_is_a_valid_session(self):
+        headers = cookie_headers("current")[1:]
+        session = Session([(200, {"token": token(), "maxAge":86400}, headers), (200, [])])
+        client = api.ZenbiClient(session)
+        await client.login("synthetic@example.invalid", "dummy")
+        self.assertNotIn(api.SESSION_COOKIE, client.cookies)
+        await client.get("/api/test")
+        self.assertEqual(session.calls[-1][2]["cookies"], {"token":"current-access","refreshToken":"current-refresh"})
+
+    async def test_current_cookie_lifetime_is_seconds_and_survives_restart(self):
+        before = datetime.now(timezone.utc).timestamp()
+        session = Session([(200, {"token": token(), "maxAge":43200}, cookie_headers("current"))])
+        client = api.ZenbiClient(session)
+        await client.login("synthetic@example.invalid", "dummy")
+        self.assertGreaterEqual(client.tokens["expires_at"], before + 43200)
+        self.assertEqual(client.tokens["lease_seconds"], 43200)
+        restored = api.ZenbiClient(Session([(200, [])]), tokens=api.stored_auth(client.tokens))
+        await restored.get("/api/test")
+        self.assertEqual(len(restored.session.calls), 1)
+        # Older saved millisecond sessions keep their already stored expiry.
+        older = {**client.tokens, "maxAge":86400000}
+        del older["lease_seconds"]
+        restored = api.ZenbiClient(Session([(200, [])]), tokens=older)
+        await restored.get("/api/test")
+        self.assertEqual(len(restored.session.calls), 1)
+
     async def test_marker_alone_cannot_authenticate(self):
-        client = api.ZenbiClient(Session([(200, {"token": token(), "maxAge": 86400000},
+        client = api.ZenbiClient(Session([(200, {"token": token(), "maxAge": 86400},
                                          "__Host-zenbi-session=1; Path=/; Secure")]))
         with self.assertRaises(models.SchemaError):
             await client.login("synthetic@example.invalid", "dummy")
-        restored = api.ZenbiClient(Session([]), tokens={"token": token(), "maxAge": 86400000,
+        restored = api.ZenbiClient(Session([]), tokens={"token": token(), "maxAge": 86400,
                                     "cookies": {api.SESSION_COOKIE: "1"}})
         with self.assertRaises(api.AuthenticationError):
             await restored.ensure_token()
@@ -290,7 +339,7 @@ class ApiTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.cookies, {api.SESSION_COOKIE: "1"})
 
     async def test_cookie_login_requires_cookie_and_routing(self):
-        for response in ({"token": token(), "maxAge": 86400000},
+        for response in ({"token": token(), "maxAge": 86400},
                          {"token": token(), "maxAge": True}):
             client = api.ZenbiClient(Session([(200, response)]))
             with self.assertRaises(models.SchemaError):

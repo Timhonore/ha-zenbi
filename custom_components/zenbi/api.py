@@ -13,7 +13,8 @@ from .models import SchemaError, claims, guid, profile, rows
 
 SESSION_COOKIE = "__Host-zenbi-session"
 AUTH_COOKIES = frozenset((SESSION_COOKIE, "token", "refreshToken"))
-AUTH_FIELDS = ("token", "refreshToken", "cookies", "maxAge", "expires_at")
+REQUIRED_AUTH_COOKIES = frozenset(("token", "refreshToken"))
+AUTH_FIELDS = ("token", "refreshToken", "cookies", "maxAge", "expires_at", "lease_seconds")
 
 
 def stored_auth(data):
@@ -129,16 +130,17 @@ class ZenbiClient:
             raise AuthenticationError("Password must be changed on Zenbi's website")
         max_age = response.get("maxAge")
         cookie_login = (isinstance(max_age, (int, float)) and not isinstance(max_age, bool)
-                        and max_age > 0 and AUTH_COOKIES.issubset(self.cookies))
+                        and max_age > 0 and REQUIRED_AUTH_COOKIES.issubset(self.cookies))
         if response.get("token") and (response.get("refreshToken") or cookie_login):
             metadata = claims(response["token"])
             if not isinstance(metadata.get("usr"), str) or not isinstance(metadata.get("org"), str):
                 raise SchemaError("Token is missing account or organization routing")
             if cookie_login:
-                # maxAge is milliseconds in the current public web client.
+                # The current web client uses maxAge in seconds. Persist the
+                # unit explicitly; older saved entries used milliseconds.
                 self.tokens = {"token": response["token"], "refreshToken": None,
-                               "cookies": dict(self.cookies), "maxAge": max_age,
-                               "expires_at": datetime.now(timezone.utc).timestamp() + max_age / 1000}
+                               "cookies": dict(self.cookies), "maxAge": max_age, "lease_seconds": max_age,
+                               "expires_at": datetime.now(timezone.utc).timestamp() + max_age}
             else:
                 self.tokens = {"token": response["token"], "refreshToken": response["refreshToken"]}
             if self.on_tokens:
@@ -168,11 +170,12 @@ class ZenbiClient:
                 raise AuthenticationError("Login required")
             cookie_auth = "maxAge" in self.tokens
             if cookie_auth:
-                if not AUTH_COOKIES.issubset(self.cookies):
+                if not REQUIRED_AUTH_COOKIES.issubset(self.cookies):
                     raise AuthenticationError("Zenbi session expired; log in again")
                 expiry = self.tokens.get("expires_at", 0)
                 # Avoid renewing on every request when Zenbi issues a short lease.
-                margin = min(self.refresh_before, self.tokens["maxAge"] / 2000)
+                lease = self.tokens.get("lease_seconds", self.tokens["maxAge"] / 1000)
+                margin = min(self.refresh_before, lease / 2)
             else:
                 if not self.tokens.get("refreshToken"):
                     raise AuthenticationError("Login required")

@@ -98,6 +98,7 @@ def rows(value, key: str | None = None) -> list[dict]:
 def profile(global_data: dict, token_claims: dict, person_fields: dict | None = None) -> tuple[dict, dict]:
     """Keep relation names, classes, profile pictures and group membership."""
     metadata = {}
+    known_users = set()
     groups = {}
     class_options = {item["id"]: item.get("name", "")
                      for field in (person_fields or {}).get("userDefinedPersonFields", [])
@@ -117,12 +118,23 @@ def profile(global_data: dict, token_claims: dict, person_fields: dict | None = 
             groups.setdefault(user_id, set()).add(group["groupId"])
     for timeframe in rows(global_data, "userModelTimeFrames"):
         for user in timeframe.get("userModels", []):
+            if user.get("id"):
+                known_users.add(user["id"])
             for item in user.get("userMetadata", []):
                 if item.get("personFieldId") == NAME_FIELDS["picture"] and item.get("couplingId") not in (None, ZERO_GUID):
                     continue
                 if item.get("personFieldId") in NAME_FIELDS.values():
                     metadata.setdefault(item["userId"], {})[item["personFieldId"]] = item.get("value", "")
-    related = guid_list(token_claims.get("rel", ""))[1::2]
+    known_users.update(metadata)
+    # The current JWT groups each relation type with one or more user IDs.
+    # Groups are separated by two spaces; a group is not a sequence of pairs.
+    # Keep user records only, excluding legacy repeated relation-type IDs.
+    related = []
+    for relation_group in (token_claims.get("rel") or "").split("  "):
+        values = guid_list(relation_group.strip())
+        for uid in values[1:]:
+            if (uid in known_users or len(values) == 2) and uid not in related:
+                related.append(uid)
     children = {}
     for user_id in related:
         fields = metadata.get(user_id, {})
