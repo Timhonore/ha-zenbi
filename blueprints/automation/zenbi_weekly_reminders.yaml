@@ -1,0 +1,177 @@
+blueprint:
+  name: Zenbi - huskeliste fra ugeplanen dagen før
+  description: >-
+    Sender børnenes pakkebeskeder fra ugeplanen dagen før, fx biblioteksbøger,
+    turtaske, madpakke og idrætstøj. Vælg sensorerne med barnets navn og
+    Husk i morgen. Kun beskeder med en tydelig dag eller dato kommer med.
+    Kræver Zenbi 1.3.0 eller nyere. Vælg telefoner og eventuelt TTS/højttaler.
+  domain: automation
+  author: Timhonore
+  source_url: https://github.com/Timhonore/ha-zenbi/blob/main/blueprints/automation/zenbi_weekly_reminders.yaml
+  homeassistant:
+    min_version: 2025.6.0
+  input:
+    reminder_sensors:
+      name: Børnenes Husk i morgen-sensorer
+      description: Vælg fx barnets navn efterfulgt af Husk i morgen fra Zenbi.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: zenbi
+              domain: sensor
+    notification_devices:
+      name: Telefoner der skal modtage huskelisten
+      default: []
+      selector:
+        device:
+          multiple: true
+          filter:
+            - integration: mobile_app
+    reminder_time:
+      name: Påmindelsestid dagen før
+      default: "18:00:00"
+      selector:
+        time:
+    filter_words:
+      name: Kun bestemte ting (valgfrit)
+      description: >-
+        Lad feltet være tomt for alle fundne pakkebeskeder. Skriv fx
+        bibliotek, turtaske for kun at få beskeder med et af de ord.
+      default: ""
+      selector:
+        text:
+    speech:
+      name: Oplæsning (valgfrit)
+      collapsed: true
+      input:
+        tts_engine:
+          name: TTS-tjeneste
+          default: ""
+          selector:
+            entity:
+              filter:
+                - domain: tts
+        tts_speakers:
+          name: Højttalere
+          default: []
+          selector:
+            entity:
+              multiple: true
+              filter:
+                - domain: media_player
+
+variables:
+  selected_sensors: !input reminder_sensors
+  selected_phones: !input notification_devices
+  filter_text: !input filter_words
+  tts_engine: !input tts_engine
+  selected_speakers: !input tts_speakers
+  sensors: >-
+    {{- ([selected_sensors] if selected_sensors is string else selected_sensors)
+        | reject('equalto', '') | unique | list -}}
+  phones: >-
+    {{- ([selected_phones] if selected_phones is string else selected_phones)
+        | reject('equalto', '') | unique | list -}}
+  speakers: >-
+    {{- ([selected_speakers] if selected_speakers is string else selected_speakers)
+        | reject('equalto', '') | unique | list -}}
+  tomorrow: "{{ (today_at('00:00') + timedelta(days=1)).date().isoformat() }}"
+
+triggers:
+  - trigger: time
+    at: !input reminder_time
+
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ sensors | count == 0 or (phones | count == 0 and not (tts_engine and speakers | count > 0)) }}"
+    then:
+      - stop: Vælg mindst én Husk i morgen-sensor og telefon eller TTS/højttaler.
+        error: true
+  - if:
+      - condition: template
+        value_template: "{{ (tts_engine and speakers | count == 0) or (not tts_engine and speakers | count > 0) }}"
+    then:
+      - stop: Vælg både TTS-tjeneste og højttaler, eller lad begge være tomme.
+        error: true
+  - action: homeassistant.update_entity
+    continue_on_error: true
+    target:
+      entity_id: "{{ sensors }}"
+  - variables:
+      spoken_messages: []
+  - repeat:
+      for_each: "{{ sensors }}"
+      sequence:
+        - variables:
+            reminder_sensor: "{{ repeat.item }}"
+        - if:
+            - condition: template
+              value_template: "{{ state_attr(reminder_sensor, 'datakilde') not in [none, 'weekly_reminders'] }}"
+          then:
+            - stop: Vælg en Zenbi-sensor med Husk i morgen, ikke Lektier eller Ugeplaner.
+              error: true
+        - if:
+            - condition: template
+              value_template: >-
+                {{ states(reminder_sensor) not in ['unknown', 'unavailable']
+                   and state_attr(reminder_sensor, 'datakilde') == 'weekly_reminders'
+                   and state_attr(reminder_sensor, 'dato') == tomorrow }}
+          then:
+            - variables:
+                child: "{{ (state_attr(reminder_sensor, 'barn_navn') or 'Barnet').split() | first }}"
+                reminders: >-
+                  {%- set ns = namespace(texts=[]) -%}
+                  {%- set words = filter_text | lower | replace(' ', '') | replace('-', '') -%}
+                  {%- for item in state_attr(reminder_sensor, 'items') or [] -%}
+                    {%- if item.get('date') == tomorrow and item.get('text') -%}
+                      {%- set candidate = item.text | lower | replace(' ', '') | replace('-', '') -%}
+                      {%- set hit = namespace(found=not words) -%}
+                      {%- for word in words.split(',') if word -%}
+                        {%- if word in candidate -%}{%- set hit.found = true -%}{%- endif -%}
+                      {%- endfor -%}
+                      {%- if hit.found and item.text not in ns.texts -%}
+                        {%- set ns.texts = ns.texts + [item.text] -%}
+                      {%- endif -%}
+                    {%- endif -%}
+                  {%- endfor -%}
+                  {{- ns.texts -}}
+            - if:
+                - condition: template
+                  value_template: "{{ reminders | count > 0 }}"
+              then:
+                - variables:
+                    reminder_title: "{{ child }} – husk til i morgen"
+                    reminder_message: >-
+                      {{ child }} skal huske følgende til i morgen:
+                      • {{ reminders | join('\n• ') }}
+                    spoken_messages: "{{ spoken_messages + [child ~ ' skal huske følgende til i morgen. ' ~ (reminders | join(' '))] }}"
+                - if:
+                    - condition: template
+                      value_template: "{{ phones | count > 0 }}"
+                  then:
+                    - action: zenbi.send_reminder
+                      continue_on_error: true
+                      data:
+                        device_ids: "{{ phones }}"
+                        title: "{{ reminder_title }}"
+                        message: "{{ reminder_message }}"
+  - if:
+      - condition: template
+        value_template: "{{ tts_engine and speakers | count > 0 and spoken_messages | count > 0 }}"
+    then:
+      - repeat:
+          for_each: "{{ speakers }}"
+          sequence:
+            - action: tts.speak
+              continue_on_error: true
+              target:
+                entity_id: "{{ tts_engine }}"
+              data:
+                media_player_entity_id: "{{ repeat.item }}"
+                message: "{{ spoken_messages | join(' ') }}"
+                cache: true
+
+mode: single

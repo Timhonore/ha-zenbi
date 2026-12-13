@@ -14,7 +14,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 ZenbiSensor(coordinator, "tasks", "Alle opgaver"),
                 ZenbiSensor(coordinator, "status", "Datastatus")]
     for uid, child in coordinator.children.items():
-        for kind, title in (("homework", "Lektier"), ("tasks", "Opgaver"), ("weekly_plans", "Ugeplaner")):
+        for kind, title in (("homework", "Lektier"), ("tasks", "Opgaver"), ("weekly_plans", "Ugeplaner"), ("weekly_reminders", "Husk i morgen")):
             entities.append(ZenbiSensor(coordinator, kind, f"{child['name']} {title}", uid))
     async_add_entities(entities)
 
@@ -28,6 +28,8 @@ class ZenbiSensor(ZenbiEntity, SensorEntity):
         self.child_id = child_id
         if kind == "status":
             self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        if kind == "weekly_reminders":
+            self._attr_icon = "mdi:bag-personal-outline"
         if kind in ("messages", "unread"):
             self._attr_icon = "mdi:email-outline"
 
@@ -70,6 +72,9 @@ class ZenbiSensor(ZenbiEntity, SensorEntity):
     def extra_state_attributes(self):
         data = self.coordinator.data
         attrs = {"senest_opdateret": data["updated"]}
+        if self.kind == "weekly_reminders":
+            attrs["dato"] = data["reminders_date"]
+            attrs["kilde"] = "ugeplan"
         if self.child_id:
             child = self.coordinator.children.get(self.child_id, {})
             attrs.update({"barn_id": self.child_id, "barn_navn": child.get("name", ""),

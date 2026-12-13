@@ -128,6 +128,29 @@ class CoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.update()
         self.assertEqual(self.coordinator.data["status"]["posts"], "SchemaError")
 
+    async def test_weekly_packing_sensor_uses_tomorrow_and_deduplicates(self):
+        self.client.sources["weekly_plans"] = [
+            {"id":"plan-a", "start":"2026-10-12", "end":"2026-10-19", "participantIds":[GROUP],
+             "description":"Husk:\nMandag:\nBiblioteksbøger og turtaske\nTirsdag:\nIdrætstøj"},
+            {"id":"plan-b", "start":"2026-10-12", "end":"2026-10-19", "participantIds":[GROUP],
+             "description":"Husk:\nMandag:\nBiblioteksbøger og turtaske"}]
+        await self.update()
+        entity = sensor_mod.ZenbiSensor(self.coordinator, "weekly_reminders", "Husk i morgen", CHILD)
+        self.assertTrue(entity.available)
+        self.assertEqual(entity.native_value, 1)
+        attrs = entity.extra_state_attributes
+        self.assertEqual(attrs["dato"], "2026-10-12")
+        self.assertEqual(attrs["datakilde"], "weekly_reminders")
+        self.assertEqual(attrs["items"][0]["text"], "Biblioteksbøger og turtaske")
+        self.assertNotIn("Idrætstøj", str(attrs["items"]))
+
+    async def test_failed_weekly_source_is_not_an_empty_packing_list(self):
+        self.client.failures["weekly_plans"] = api.PermissionError("denied")
+        await self.update()
+        entity = sensor_mod.ZenbiSensor(self.coordinator, "weekly_reminders", "Husk i morgen", CHILD)
+        self.assertFalse(entity.available)
+        self.assertEqual(self.coordinator.data["status"]["weekly_reminders"], "PermissionError")
+
     async def test_on_demand_week_range_cache_and_sensor_isolation(self):
         await self.update()
         previous = self.coordinator.data

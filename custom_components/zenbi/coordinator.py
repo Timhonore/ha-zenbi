@@ -11,6 +11,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .weekly_reminders import extract_reminders
 from .api import AuthenticationError, RateLimitError, ZenbiClient, ZenbiError
 from .const import CONF_CHILDREN, CONF_DAYS, CONF_INTERVAL, DEFAULT_DAYS, DEFAULT_INTERVAL, DOMAIN, ENDPOINTS
 from .models import SchemaError, children_for, expand_calendar, item, parse_dt, guid, visible_calendar
@@ -142,6 +143,30 @@ class ZenbiCoordinator(DataUpdateCoordinator):
                 data["unmapped"][name] = unmapped
             except (SchemaError, KeyError, TypeError, ValueError):
                 status[name] = "SchemaError"
+        # Parse complete source text; a Husk list may be beyond the card's 4k limit.
+        target = now.date() + timedelta(days=1)
+        data["reminders_date"] = target.isoformat()
+        status["weekly_reminders"] = status.get("weekly_plans", "SchemaError")
+        data["unmapped"]["weekly_reminders"] = data["unmapped"].get("weekly_plans", 0)
+        if status["weekly_reminders"] == "ok":
+            try:
+                reminders, seen = [], set()
+                for row in raw.get("weekly_plans", []):
+                    child_ids = children_for(row, self.children, self.groups)
+                    if not child_ids:
+                        continue
+                    for reminder in extract_reminders(row, target, zone):
+                        for uid in child_ids:
+                            key = (uid, " ".join(reminder["text"].casefold().split()))
+                            if key in seen:
+                                continue
+                            seen.add(key)
+                            reminders.append({**reminder, "id":f"{row['id']}:{target}:{len(reminders)}",
+                                              "kind":"weekly_reminders", "title":"Husk til i morgen",
+                                              "children":[uid]})
+                data["items"]["weekly_reminders"] = reminders
+            except (SchemaError, KeyError, TypeError, ValueError):
+                status["weekly_reminders"] = "SchemaError"
         if "unread" in raw:
             data["unread_count"] = len(raw["unread"])
         if not any(v == "ok" for v in status.values()):

@@ -30,10 +30,11 @@ def defaults(fields):
 
 
 class Run:
-    def __init__(self, inputs, events, unavailable=(), now=None, trigger=None):
-        self.inputs = {**defaults(BLUEPRINT['blueprint']['input']), **inputs}
+    def __init__(self, inputs, events, unavailable=(), now=None, trigger=None, blueprint=None):
+        self.blueprint = blueprint or BLUEPRINT
+        self.inputs = {**defaults(self.blueprint['blueprint']['input']), **inputs}
         self.events, self.unavailable = events, unavailable
-        self.calls, self.queries, self.speech = [], [], []
+        self.calls, self.queries, self.speech, self.updates = [], [], [], []
         self.now = now or datetime(2026, 10, 19, 18, tzinfo=ZONE)
         self.env = NativeEnvironment()
         self.env.filters['regex_replace'] = lambda value, pattern, repl: re.sub(pattern, repl, value)
@@ -76,6 +77,8 @@ class Run:
                 for item in self.render(action['repeat']['for_each']):
                     self.vars['repeat'] = {'item':item}
                     self.steps(action['repeat']['sequence'])
+            elif action['action'] == 'homeassistant.update_entity':
+                self.updates.append(self.render(action['target']))
             elif action['action'] == 'calendar.get_events':
                 entity = self.render(action['target']['entity_id'])
                 self.queries.append((entity, self.render(action['data'])))
@@ -95,8 +98,8 @@ class Run:
         assert action.get('continue_on_error') is True
 
     def execute(self):
-        self.variables(BLUEPRINT['variables'])
-        self.steps(BLUEPRINT['actions'])
+        self.variables(self.blueprint['variables'])
+        self.steps(self.blueprint['actions'])
         return self
 
 

@@ -4,8 +4,8 @@
 
 [![Validate](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml/badge.svg)](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml)
 
-**Udgivelse v.1.2.9 — uofficiel integration.**
-HA, diagnostik og card bruger det interne versionsnummer `1.2.9`.
+**Udgivelse v.1.3 — uofficiel integration.**
+HA, diagnostik og card bruger det interne versionsnummer `1.3.0`.
 
 Henter lektier, opgaver, ugeplaner, kalender, beskeder og opslag fra den konto,
 du selv har adgang til på `app.zenbi.dk`. Installeres gennem HACS som et custom
@@ -21,6 +21,16 @@ repository: **https://github.com/Timhonore/ha-zenbi**.
 
 Zenbis officielle appikon er inkluderet. Lokale brandikoner vises i Home
 Assistant fra version 2026.3; tidligere versioner kan vise standardikon.
+
+## Nyt i 1.3
+
+- Ny **Husk i morgen**-sensor pr. barn læser pakkebeskeder i ugeplanen.
+  Både dagsopdelte Husk/To do-lister og daterede beskeder i løbende tekst
+  understøttes. Læsningen foregår lokalt uden AI-tjeneste eller API-nøgle.
+- Ny blueprint sender huskelisten dagen før, som standard kl. **18.00**.
+  Vælg flere børn, flere telefoner og eventuelt TTS/højttalere.
+- Opdater integrationen i HACS, genstart HA og importer den nye
+  [ugeplans-blueprint](blueprints/automation/zenbi_weekly_reminders.yaml).
 
 ## Nyt i 1.2.9
 
@@ -396,6 +406,36 @@ refresh-endpoint og gemmes, så HA kan genstarte uden at miste den. Hvis Zenbi
 udløber eller tilbagekalder sessionen, kræves nyt login. Sessionscookies og
 tokens er følsomme og indgår i normale HA-backups.
 
+## Huskeliste fra ugeplanen dagen før
+
+1. Opdater Zenbi i HACS til **v1.3** og genstart Home Assistant.
+2. [Importer den nye blueprint](https://my.home-assistant.io/redirect/blueprint_import/?blueprint_url=https%3A%2F%2Fgithub.com%2FTimhonore%2Fha-zenbi%2Fblob%2Fmain%2Fblueprints%2Fautomation%2Fzenbi_weekly_reminders.yaml),
+   og opret en automation fra den.
+3. Vælg ét eller flere børns sensorer med navnet **Husk i morgen** samt
+   de telefoner, der skal modtage påmindelsen. Standardtid er **18.00** dagen før.
+4. Under **Oplæsning** kan du vælge en TTS-tjeneste og én eller flere højttalere.
+   Børnenes beskeder samles i én oplæsning pr. højttaler.
+
+Der sendes kun noget, når der er fundet ting til næste dag. Beskeden bruger
+barnets fornavn og lærerens tekst. Feltet **Kun bestemte ting** kan begrænse
+beskederne, fx med `bibliotek, turtaske`; tomt felt tager alle fundne pakkebeskeder.
+Den eksisterende fagpåmindelse kan fortsat bruges til kalenderens idrætstimer.
+
+Læsningen følger eksplicitte ugedage/datoer i ugeplanens periode og genkender
+bl.a. biblioteksbøger, bogstavsark, rygsæk/turtaske, madpakke, drikkedunk,
+idrætstøj, varmt tøj og læseregnskaber. Lærerens **Husk/To do**-liste foretrækkes;
+dateret løbende tekst tilføjes, når den nævner yderligere udstyr. Både en
+liste som **Tirsdag: Biblioteksbog** og en tekst som **Fredag skal børnene
+medbringe madpakke og drikkedunk** understøttes.
+
+Generelle beskeder uden en tydelig dag, tabeller med elevoversigter og
+modstridende dato/ugedag bliver ikke tildelt en dato. Læsningen er regelbaseret
+og kan overse andre formuleringer; den originale ugeplan er fortsat kilden.
+Hele kildeteksten læses før sensorens tekstgrænse. Sensorens `dato` er næste
+dag, tilstanden er antal fundne beskeder, og `items` indeholder `date`, `text`,
+`tags` og `source_id`. Blueprinten opdaterer sensorerne før afsendelse og
+springer utilgængelige sensorer eller data for en anden dato over.
+
 ## Entiteter
 
 | Entitet | Indhold |
@@ -406,6 +446,7 @@ tokens er følsomme og indgår i normale HA-backups.
 | Alle lektier / Alle opgaver | Daterede elementer fra i dag og frem |
 | Lektier / Opgaver pr. barn | Filtreres på barnets id og grupper |
 | Ugeplaner pr. barn | Tilgængelige planer i den hentede periode |
+| Husk i morgen pr. barn | Antal daterede pakkebeskeder til næste dag; tekst og dato i `items` |
 | Kalender | Kontoens kalender som HA-kalender |
 | Kalender pr. barn | Kalender filtreret på barnets id og grupper |
 | Lektiefrister pr. barn | Lektier som heldagsaftaler; opgaver ved fristen |
