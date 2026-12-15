@@ -4,8 +4,8 @@
 
 [![Validate](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml/badge.svg)](https://github.com/Timhonore/ha-zenbi/actions/workflows/validate.yml)
 
-**Udgivelse v.1.3 — uofficiel integration.**
-HA, diagnostik og card bruger det interne versionsnummer `1.3.0`.
+**Udgivelse v.1.3.1 — uofficiel integration.**
+HA, diagnostik og card bruger det interne versionsnummer `1.3.1`.
 
 Henter lektier, opgaver, ugeplaner, kalender, beskeder og opslag fra den konto,
 du selv har adgang til på `app.zenbi.dk`. Installeres gennem HACS som et custom
@@ -21,6 +21,19 @@ repository: **https://github.com/Timhonore/ha-zenbi**.
 
 Zenbis officielle appikon er inkluderet. Lokale brandikoner vises i Home
 Assistant fra version 2026.3; tidligere versioner kan vise standardikon.
+
+## Nyt i 1.3.1
+
+- Begge påmindelses-blueprints bruger nu TTS som **annoncering** via
+  `media_player.play_media` med `announce: true`. På Sonos S2 lægges talen
+  over musikken, som dæmpes under beskeden og får sin lydstyrke tilbage bagefter.
+- Højttaleren skal understøtte annoncering. Hvis understøttelsen mangler,
+  stopper oplæsningen med en tydelig fejl frem for at erstatte musikken.
+- **Genimporter de blueprints, du bruger, og genindlæs automationerne.**
+  HACS opdaterer ikke importerede blueprints. Ingen nye input skal vælges;
+  jeres eksisterende TTS-tjeneste og højttalere genbruges.
+- Selve blueprint-rettelsen kræver ingen ny integrationskode, hvis den
+  krævede Zenbi-version allerede er installeret.
 
 ## Nyt i 1.3
 
@@ -405,6 +418,19 @@ længere det tidligere refresh-token. Sessionen fornyes automatisk via Zenbis
 refresh-endpoint og gemmes, så HA kan genstarte uden at miste den. Hvis Zenbi
 udløber eller tilbagekalder sessionen, kræves nyt login. Sessionscookies og
 tokens er følsomme og indgår i normale HA-backups.
+
+### TTS som annoncering
+
+Begge påmindelses-blueprints bruger annoncering. Vælg højttalere, som
+understøtter denne funktion, fx Sonos S2. Musikken dæmpes under beskeden,
+og den oprindelige lydstyrke gendannes bagefter. Der ændres ikke på køen,
+og der bruges ingen stop-, pause- eller snapshot-handlinger. Andre
+højttalere afhænger af deres integrations annonceunderstøttelse.
+Hvis Home Assistant ikke angiver denne understøttelse for en valgt højttaler,
+stopper oplæsningen med en fejl i automationens spor, så musikken ikke erstattes.
+
+Efter genimport skal automationerne genindlæses, så de bruger den opdaterede
+blueprint. De valgte telefoner, tider, TTS-tjeneste og højttalere bevares.
 
 ## Huskeliste fra ugeplanen dagen før
 

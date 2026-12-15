@@ -71,6 +71,7 @@ blueprint:
                 - domain: tts
         tts_speakers:
           name: Højttalere
+          description: Skal understøtte annoncering, fx Sonos S2. Musikken dæmpes under talen og fortsætter bagefter.
           default: []
           selector:
             entity:
@@ -250,14 +251,23 @@ actions:
       - repeat:
           for_each: "{{ speakers }}"
           sequence:
-            - action: tts.speak
+            # MEDIA_ANNOUNCE: never fall back to replacing the current media.
+            - if:
+                - condition: template
+                  value_template: "{{ state_attr(repeat.item, 'supported_features') | int(0) | bitwise_and(1048576) == 0 }}"
+              then:
+                - stop: Højttaleren understøtter ikke annoncering. Vælg en højttaler med annonceunderstøttelse, fx Sonos S2.
+                  error: true
+            - action: media_player.play_media
               continue_on_error: true
               target:
-                entity_id: "{{ tts_engine }}"
+                entity_id: "{{ repeat.item }}"
               data:
-                media_player_entity_id: "{{ repeat.item }}"
-                message: "{{ spoken_messages | join(' ') }}"
-                cache: true
+                announce: true
+                media_content_type: music
+                media_content_id: >-
+                  {{ 'media-source://tts/' ~ tts_engine ~ '?' ~
+                     ({'message': spoken_messages | join(' '), 'cache': 'true'} | urlencode) }}
 
 mode: queued
 max: 10

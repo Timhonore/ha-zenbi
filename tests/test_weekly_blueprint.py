@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 import unittest
+from urllib.parse import urlsplit, parse_qs
 import yaml
 from test_blueprint import Run, Loader, ZONE
 
@@ -18,7 +19,7 @@ class PackingRun(Run):
     def __init__(self, inputs, data):
         super().__init__(inputs, {}, now=datetime(2026,12,14,18,tzinfo=ZONE), blueprint=BLUEPRINT)
         self.env.globals.update(
-            state_attr=lambda entity, key: data.get(entity,{}).get('attributes',{}).get(key),
+            state_attr=lambda entity, key: 1048576 if key == 'supported_features' else data.get(entity,{}).get('attributes',{}).get(key),
             states=lambda entity: data.get(entity,{}).get('state','unavailable'))
 
 
@@ -59,7 +60,19 @@ class WeeklyBlueprintTest(unittest.TestCase):
         run=PackingRun(inputs,{A:sensor('Freja Hansen',['Biblioteksbøger']),B:sensor('Oscar Jensen',['Turtaske'])}).execute()
         self.assertEqual(run.calls,[])
         self.assertEqual(len(run.speech),1)
-        self.assertIn('Freja',run.speech[0]['data']['message'])
-        self.assertIn('Oscar',run.speech[0]['data']['message'])
+        message = parse_qs(urlsplit(run.speech[0]['data']['media_content_id']).query)['message'][0]
+        self.assertIn('Freja',message)
+        self.assertIn('Oscar',message)
+        self.assertIs(run.speech[0]['data']['announce'], True)
+        self.assertEqual(run.speech[0]['target'], {'entity_id':'media_player.one'})
         empty=PackingRun(inputs,{A:sensor('Freja',[]),B:sensor('Oscar',[])}).execute()
         self.assertEqual(empty.speech,[])
+
+    def test_unsupported_speaker_does_not_replace_music(self):
+        run=PackingRun({'reminder_sensors':[A], 'tts_engine':'tts.synthetic',
+                        'tts_speakers':['media_player.one']}, {A:sensor('Freja',['Biblioteksbøger'])})
+        lookup = run.env.globals['state_attr']
+        run.env.globals['state_attr'] = lambda entity,key: 0 if key == 'supported_features' else lookup(entity,key)
+        with self.assertRaisesRegex(ValueError, 'understøtter ikke annoncering'):
+            run.execute()
+        self.assertEqual(run.speech,[])

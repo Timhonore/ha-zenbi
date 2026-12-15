@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import unittest
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit, parse_qs
 
 import yaml
 from jinja2.nativetypes import NativeEnvironment
@@ -37,13 +38,14 @@ class Run:
         self.calls, self.queries, self.speech, self.updates = [], [], [], []
         self.now = now or datetime(2026, 10, 19, 18, tzinfo=ZONE)
         self.env = NativeEnvironment()
+        self.env.filters['bitwise_and'] = lambda a, b: int(a) & b
         self.env.filters['regex_replace'] = lambda value, pattern, repl: re.sub(pattern, repl, value)
         self.env.filters['as_local'] = lambda value: value.astimezone(ZONE)
         self.env.globals.update(
             timedelta=timedelta,
             today_at=lambda value: self.now.replace(hour=0,minute=0,second=0,microsecond=0),
             as_datetime=datetime.fromisoformat,
-            state_attr=lambda entity, field: {A:'Zenbi Testskole Freja Hansen Kalender', B:'Zenbi Testskole Oscar Jensen Kalender'}.get(entity),
+            state_attr=lambda entity, field: 1048576 if field == 'supported_features' else {A:'Zenbi Testskole Freja Hansen Kalender', B:'Zenbi Testskole Oscar Jensen Kalender'}.get(entity),
             device_id=lambda entity: 'school',
             device_attr=lambda dev, field: 'Zenbi Testskole' if field == 'name' else None,
         )
@@ -88,7 +90,7 @@ class Run:
                     self.vars[action['response_variable']] = {entity:{'events':self.events.get(entity,[])}}
             elif action['action'] == 'zenbi.send_reminder':
                 self.calls.append(self.render(action['data']))
-            elif action['action'] == 'tts.speak':
+            elif action['action'] == 'media_player.play_media':
                 self.speech.append({'target':self.render(action['target']), 'data':self.render(action['data'])})
             else:
                 raise AssertionError('Unknown blueprint action')
@@ -191,12 +193,14 @@ class BlueprintTest(unittest.TestCase):
                   {A:[lesson(),lesson(time='08:45:00')], B:[lesson()]}, trigger='morning').execute()
         self.assertEqual(run.calls, [])
         self.assertEqual(len(run.speech), 2)
-        message = run.speech[0]['data']['message']
+        message = parse_qs(urlsplit(run.speech[0]['data']['media_content_id']).query)['message'][0]
         self.assertEqual(message.count('Freja har'), 1)
         self.assertEqual(message.count('Oscar har'), 1)
         self.assertIn('i dag', message)
-        self.assertEqual(run.speech[0]['target'], {'entity_id':'tts.synthetic'})
-        self.assertEqual(run.speech[1]['data']['media_player_entity_id'], 'media_player.two')
+        self.assertEqual(run.speech[0]['target'], {'entity_id':'media_player.one'})
+        self.assertIs(run.speech[0]['data']['announce'], True)
+        self.assertTrue(run.speech[0]['data']['media_content_id'].startswith('media-source://tts/tts.synthetic?'))
+        self.assertEqual(run.speech[1]['target']['entity_id'], 'media_player.two')
 
     def test_tts_and_phones_and_separate_evening_toggle(self):
         inputs = {'child_calendars':[A], 'notification_devices':['phone-a'],
@@ -206,7 +210,7 @@ class BlueprintTest(unittest.TestCase):
         self.assertEqual(evening.speech, [])
         spoken_evening = Run({**inputs,'tts_evening':True}, {A:[lesson()]}, trigger='evening').execute()
         self.assertEqual(len(spoken_evening.speech), 1)
-        self.assertIn('i morgen', spoken_evening.speech[0]['data']['message'])
+        self.assertIn('i morgen', parse_qs(urlsplit(spoken_evening.speech[0]['data']['media_content_id']).query)['message'][0])
         morning = Run(inputs, {A:[lesson()]}, trigger='morning').execute()
         self.assertEqual(len(morning.calls), 1)
         self.assertEqual(len(morning.speech), 1)
@@ -222,3 +226,25 @@ class BlueprintTest(unittest.TestCase):
         run = Run({'child_calendars':[A], 'notification_devices':['phone-a'], 'evening_enabled':False},
                   {A:[lesson()]}).execute()
         self.assertEqual(run.calls[0]['title'], 'Freja har idræt i dag')
+
+
+class AnnouncementSafetyTest(unittest.TestCase):
+    def test_unsupported_speaker_does_not_replace_music(self):
+        run = Run({'child_calendars':[A], 'tts_engine':'tts.synthetic',
+                   'tts_speakers':['media_player.one']}, {A:[lesson()]}, trigger='morning')
+        run.env.globals['state_attr'] = lambda entity, field: 0 if field == 'supported_features' else 'Freja Hansen Kalender'
+        with self.assertRaisesRegex(ValueError, 'understøtter ikke annoncering'):
+            run.execute()
+        self.assertEqual(run.speech, [])
+
+    def test_message_round_trips_danish_and_query_characters(self):
+        run = Run({'child_calendars':[A], 'subject': 'idræt & svømning? #1 + 2/3',
+                   'tts_engine':'tts.synthetic', 'tts_speakers':['media_player.one']},
+                  {A:[lesson(subject='Idræt & svømning? #1 + 2/3')]}, trigger='morning').execute()
+        self.assertEqual(len(run.speech), 1)
+        uri = urlsplit(run.speech[0]['data']['media_content_id'])
+        self.assertEqual(uri.path, '/tts.synthetic')
+        self.assertEqual(uri.fragment, '')
+        query = parse_qs(uri.query)
+        self.assertEqual(query['cache'], ['true'])
+        self.assertIn('idræt & svømning? #1 + 2/3', query['message'][0])
